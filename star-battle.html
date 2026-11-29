@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bullpen Together</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+/* VOICE: warm, playful, two people on a couch solving a puzzle
+   IDEA: a farm paddock map seen from above, fenced pens on pasture
+   PICTURE: the live board itself, large, with cows and grass tufts
+   COLOUR and TYPE: pasture green field, soft crop-tinted pens, barn red accent; Fredoka + Nunito
+   LAYOUT: modest title + presence chip, board as hero, controls in one row beneath */
+:root{color-scheme:light dark;
+  --bg:light-dark(#4f8a3c,#1d3319);--bg2:light-dark(#457d34,#182b15);
+  --ink:light-dark(#fffdf5,#f3f6ec);--card:light-dark(#fffaf0,#24331f);--cardink:light-dark(#2b2a22,#eef2e6);
+  --fence:light-dark(#4a3424,#1a120c);--line:light-dark(#00000022,#ffffff1c);
+  --red:#c8382c;--ok:#f5c542;--mute:light-dark(#6a675a,#a9b3a0)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:radial-gradient(circle at 20% 0,var(--bg) 0,var(--bg2) 70%) fixed;color:var(--ink);font:16px/1.5 Nunito,system-ui,sans-serif;overflow-x:clip;min-height:100vh}
+.wrap{max-width:1000px;margin:0 auto;padding:clamp(16px,3vw,36px) max(4vw,14px) 48px}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
+h1{font:700 clamp(30px,5vw,46px)/1.05 Fredoka,sans-serif;margin:0;text-wrap:balance}
+.chip{display:inline-flex;align-items:center;gap:8px;background:#0003;border-radius:999px;padding:8px 14px;font-weight:700;font-size:15px}
+.dot{width:10px;height:10px;border-radius:50%;background:#bbb;flex:none}
+.dot.on{background:#7cff6b;box-shadow:0 0 0 4px #7cff6b33}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:24px;align-items:start}
+@media(max-width:760px){.main{grid-template-columns:minmax(0,1fr)}}
+.boardbox{position:relative;background:var(--fence);padding:10px;border-radius:18px;box-shadow:0 18px 40px #0005,inset 0 2px 0 #ffffff22;width:100%;max-width:620px;margin:0 auto}
+#board{display:grid;aspect-ratio:1;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:8px;overflow:hidden;background:var(--fence);gap:1px}
+.cell{position:relative;width:100%;height:100%;overflow:hidden;border:0;padding:0;margin:0;cursor:pointer;display:grid;place-items:center;font:inherit;outline:none;transition:filter .12s}
+.cell:hover{filter:brightness(1.06)}
+.cell:focus-visible{box-shadow:inset 0 0 0 3px #1b6cff}
+.cell svg{width:72%;height:72%;pointer-events:none}
+.cell .tuft{width:38%;height:38%;opacity:.75}
+.cell.bad .cowsvg{filter:drop-shadow(0 0 0 var(--red)) drop-shadow(0 0 3px var(--red))}
+.cell.bad::after{content:"";position:absolute;inset:3px;border:3px solid var(--red);border-radius:8px}
+.cell.peer::before{content:"";position:absolute;inset:2px;border:3px dashed var(--pc,#ff8a00);border-radius:8px;pointer-events:none}
+.win{position:absolute;inset:10px;border-radius:8px;display:none;place-items:center;background:#0008;text-align:center;color:#fff;padding:20px}
+.win.show{display:grid}
+.win b{display:block;font:700 clamp(28px,6vw,44px)/1.1 Fredoka,sans-serif;color:var(--ok)}
+.panel{background:var(--card);color:var(--cardink);border-radius:16px;padding:18px;box-shadow:0 10px 26px #0003}
+.panel h2{font:600 20px/1.2 Fredoka,sans-serif;margin:0 0 8px}
+.panel p{margin:0 0 12px;font-size:15px}
+.panel ul{margin:0 0 14px;padding-left:18px;font-size:15px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+input{min-height:44px;flex:1;border-radius:12px;border:2px solid var(--line);background:light-dark(#fff,#2e3f28);color:var(--cardink);font:16px Nunito,sans-serif;padding:0 12px}
+button.b,select{min-height:44px;border-radius:12px;border:2px solid var(--line);background:light-dark(#fff,#2e3f28);color:var(--cardink);font:700 16px Nunito,sans-serif;padding:0 14px;cursor:pointer}
+button.b:focus-visible,select:focus-visible{outline:3px solid #1b6cff;outline-offset:2px}
+button.b.primary{background:var(--red);border-color:var(--red);color:#fff}
+button.b:disabled{opacity:.5;cursor:default}
+.small{font-size:13px;color:var(--mute)}
+.stat{display:flex;justify-content:space-between;font-weight:700;font-size:15px;margin-bottom:12px}
+.stat span:last-child{font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:no-preference){.cowsvg{animation:pop .18s ease-out}@keyframes pop{from{transform:scale(.4)}to{transform:scale(1)}}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="cow" viewBox="0 0 100 100">
+    <ellipse cx="22" cy="34" rx="12" ry="7" fill="#f2f0ea" stroke="#2b2a22" stroke-width="3" transform="rotate(-25 22 34)"/>
+    <ellipse cx="78" cy="34" rx="12" ry="7" fill="#f2f0ea" stroke="#2b2a22" stroke-width="3" transform="rotate(25 78 34)"/>
+    <path d="M34 22 Q30 8 38 6 M66 22 Q70 8 62 6" stroke="#e9d9a8" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <ellipse cx="50" cy="48" rx="26" ry="28" fill="#fbfaf6" stroke="#2b2a22" stroke-width="3"/>
+    <path d="M30 36 Q40 26 48 36 Q44 48 32 46 Z" fill="#2b2a22"/>
+    <circle cx="40" cy="48" r="4" fill="#2b2a22"/><circle cx="60" cy="48" r="4" fill="#2b2a22"/>
+    <ellipse cx="50" cy="70" rx="20" ry="13" fill="#f4a6b4" stroke="#2b2a22" stroke-width="3"/>
+    <ellipse cx="43" cy="70" rx="3" ry="4" fill="#2b2a22"/><ellipse cx="57" cy="70" rx="3" ry="4" fill="#2b2a22"/>
+  </symbol>
+  <symbol id="tuft" viewBox="0 0 40 40">
+    <path d="M8 34 Q10 18 6 8 M16 34 Q18 14 20 4 M24 34 Q24 18 32 10 M32 34 Q30 24 36 18" stroke="#3f7a2c" stroke-width="4" fill="none" stroke-linecap="round"/>
+  </symbol>
+</svg>
+<div class="wrap">
+  <header>
+    <h1>Bullpen, together</h1>
+    <div class="chip" id="chip"><span class="dot" id="dot"></span><span id="status">Connecting…</span></div>
+  </header>
+  <div class="main">
+    <div class="boardbox">
+      <div id="board" role="grid" aria-label="Puzzle board"></div>
+      <div class="win" id="win"><div><b>Solved together!</b><span id="wintime"></span><div class="row" style="justify-content:center;margin-top:14px"><button class="b primary" id="winnew">Next puzzle</button></div></div></div>
+    </div>
+    <aside class="panel">
+      <h2>Invite your partner</h2>
+      <p>Send this link. Whoever opens it joins your board.</p>
+      <div class="row"><input id="link" readonly aria-label="Game link"><button class="b primary" id="copy">Copy</button></div>
+      <div class="row"><input id="name" maxlength="20" placeholder="Your name" aria-label="Your name"></div>
+      <h2>How to play</h2>
+      <ul>
+        <li>Put one cow in every row, column and pen.</li>
+        <li>Cows can't touch, not even at the corners.</li>
+        <li>Tap a square: grass, then cow, then empty again.</li>
+        <li>Drag across empty squares to lay grass quickly.</li>
+      </ul>
+      <div class="stat"><span>Cows placed</span><span id="count">0 / 0</span></div>
+      <div class="stat"><span>Time</span><span id="timer">0:00</span></div>
+      <div class="row">
+        <button class="b" id="undo">Undo</button>
+        <button class="b" id="clear">Clear board</button>
+      </div>
+      <div class="row">
+        <select id="size" aria-label="Grid size">
+          <option value="5">5 × 5 (easy)</option>
+          <option value="6">6 × 6</option>
+          <option value="7" selected>7 × 7</option>
+          <option value="8">8 × 8</option>
+          <option value="9">9 × 9 (hard)</option>
+        </select>
+        <button class="b primary" id="new">New puzzle</button>
+      </div>
+      <p class="small" id="note">Every move shows up on both screens. A new puzzle or a cleared board changes it for both of you. Use the same link every time to come back to your board.</p>
+    </aside>
+  </div>
+</div>
+<script>
+{
+// Seeded Bullpen generator: N x N grid, N pens, 1 cow per row/col/pen, cows never touch (incl. diagonals).
+function rng(seed){let a=seed>>>0;return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function solutions(N,reg,limit){
+  let count=0,sol=null;const col=new Array(N).fill(false),used=new Array(N).fill(false),pos=[];
+  (function go(r){
+    if(count>=limit)return;
+    if(r===N){count++;if(!sol)sol=pos.slice();return}
+    for(let c=0;c<N;c++){
+      if(col[c]||used[reg[r*N+c]])continue;
+      if(r>0&&Math.abs(pos[r-1]-c)<=1)continue;
+      col[c]=used[reg[r*N+c]]=true;pos[r]=c;go(r+1);col[c]=used[reg[r*N+c]]=false;
+    }
+  })(0);
+  return{count,sol};
+}
+function altSolution(N,reg,p){
+  let out=null;const col=new Array(N).fill(false),used=new Array(N).fill(false),pos=[];
+  (function go(r){
+    if(out)return;
+    if(r===N){if(pos.some((c,k)=>c!==p[k]))out=pos.slice();return}
+    for(let c=0;c<N;c++){
+      if(col[c]||used[reg[r*N+c]])continue;
+      if(r>0&&Math.abs(pos[r-1]-c)<=1)continue;
+      col[c]=used[reg[r*N+c]]=true;pos[r]=c;go(r+1);col[c]=used[reg[r*N+c]]=false;
+    }
+  })(0);
+  return out;
+}
+function connected(N,reg,k){
+  const cells=[];for(let i=0;i<N*N;i++)if(reg[i]===k)cells.push(i);
+  if(!cells.length)return false;
+  const seen=new Set([cells[0]]),st=[cells[0]];
+  while(st.length){const i=st.pop(),r=i/N|0,c=i%N;
+    for(const j of [r>0?i-N:-1,r<N-1?i+N:-1,c>0?i-1:-1,c<N-1?i+1:-1])if(j>=0&&reg[j]===k&&!seen.has(j)){seen.add(j);st.push(j)}}
+  return seen.size===cells.length;
+}
+function generate(N,seed){
+  const R=rng(seed);
+  for(let attempt=0;attempt<20000;attempt++){
+    // random non-touching permutation
+    let p=null;
+    for(let t=0;t<200&&!p;t++){
+      const q=[],used=new Set();let ok=true;
+      for(let r=0;r<N&&ok;r++){
+        const opts=[];for(let c=0;c<N;c++)if(!used.has(c)&&(r===0||Math.abs(q[r-1]-c)>1))opts.push(c);
+        if(!opts.length){ok=false;break}
+        const c=opts[Math.floor(R()*opts.length)];q.push(c);used.add(c);
+      }
+      if(ok)p=q;
+    }
+    if(!p)continue;
+    const reg=new Array(N*N).fill(-1);
+    p.forEach((c,r)=>reg[r*N+c]=r);
+    let left=N*N-N;
+    while(left>0){
+      const k=Math.floor(R()*N),fr=[];
+      for(let i=0;i<N*N;i++)if(reg[i]===k){const r=i/N|0,c=i%N;
+        if(r>0&&reg[i-N]<0)fr.push(i-N);if(r<N-1&&reg[i+N]<0)fr.push(i+N);
+        if(c>0&&reg[i-1]<0)fr.push(i-1);if(c<N-1&&reg[i+1]<0)fr.push(i+1);}
+      if(!fr.length)continue;
+      reg[fr[Math.floor(R()*fr.length)]]=k;left--;
+    }
+    const cows=new Set(p.map((c,r)=>r*N+c));
+    for(let fix=0;fix<400;fix++){
+      const s=solutions(N,reg,2);
+      if(s.count===1)return{N,reg,sol:p,attempt};
+      // find an alternate solution and break it by moving one of its cells into a neighbouring pen
+      const alt=altSolution(N,reg,p);
+      if(!alt)break;
+      const cand=[];alt.forEach((c,r)=>{const i=r*N+c;if(!cows.has(i))cand.push(i)});
+      let moved=false;
+      for(let t=0;t<cand.length*3&&!moved;t++){
+        const i=cand[Math.floor(R()*cand.length)],r=i/N|0,c=i%N,from=reg[i];
+        const nb=[];if(r>0)nb.push(i-N);if(r<N-1)nb.push(i+N);if(c>0)nb.push(i-1);if(c<N-1)nb.push(i+1);
+        const to=reg[nb[Math.floor(R()*nb.length)]];
+        if(to===from)continue;
+        reg[i]=to;
+        if(connected(N,reg,from))moved=true;else reg[i]=from;
+      }
+      if(!moved)break;
+    }
+  }
+  return null;
+}
+
+const $=id=>document.getElementById(id);
+const TINTS=["#f6dd8e","#bfe3a6","#a9d3ea","#f4b9a0","#d7c6f0","#fdf3d6","#9fd6c4","#f7c4d6","#d9c3a3"];
+const TINTS_D=["#6b5a24","#3d6a2e","#2f5a72","#74402f","#54447a","#5c5546","#2c6656","#6e3a50","#5e4a30"];
+const me=Math.random().toString(36).slice(2,10);
+let clock=0, P, G, cells, cs, hist=[], peerHover={}, clearArm=0;
+const newer=(a,b)=>a[0]>b[0]||(a[0]===b[0]&&a[1]>b[1]);
+const same=(a,b)=>a&&b&&a[0]===b[0]&&a[1]===b[1];
+function dark(){const t=document.documentElement.dataset.theme;return t?t==="dark":matchMedia("(prefers-color-scheme: dark)").matches}
+
+function startPuzzle(N,seed,st,t){
+  P={N,seed,st,t};G=generate(N,seed);
+  cells=new Array(N*N).fill(0);cs=new Array(N*N).fill(null).map(()=>[0,""]);hist=[];
+  buildBoard();
+}
+function buildBoard(){
+  const N=P.N,b=$("board");b.style.gridTemplateColumns=b.style.gridTemplateRows=`repeat(${N},minmax(0,1fr))`;
+  const tints=dark()?TINTS_D:TINTS,F=dark()?"#120c08":"#4a3424";
+  b.innerHTML=G.reg.map((k,i)=>{const r=i/N|0,c=i%N,R=G.reg;
+    const t=r>0&&R[i-N]!==k?3:0,bt=r<N-1&&R[i+N]!==k?3:0,l=c>0&&R[i-1]!==k?3:0,rt=c<N-1&&R[i+1]!==k?3:0;
+    return `<button class="cell" data-i="${i}" role="gridcell" aria-label="Row ${r+1} column ${c+1}" style="background:${tints[k%9]};box-shadow:inset 0 ${t}px 0 ${F},inset 0 -${bt}px 0 ${F},inset ${l}px 0 0 ${F},inset -${rt}px 0 0 ${F}"></button>`}).join("");
+  render();
+}
+function badSet(){
+  const N=P.N,bad=new Set(),cows=[];cells.forEach((v,i)=>{if(v===2)cows.push(i)});
+  for(let a=0;a<cows.length;a++)for(let b=a+1;b<cows.length;b++){
+    const i=cows[a],j=cows[b],ri=i/N|0,ci=i%N,rj=j/N|0,cj=j%N;
+    if(ri===rj||ci===cj||G.reg[i]===G.reg[j]||(Math.abs(ri-rj)<=1&&Math.abs(ci-cj)<=1)){bad.add(i);bad.add(j)}
+  }
+  return{bad,cows};
+}
+function render(){
+  const {bad,cows}=badSet(),btns=$("board").children;
+  for(let i=0;i<btns.length;i++){const el=btns[i],v=cells[i],want=v===2?"cow":v===1?"tuft":"";
+    if(el.dataset.v!==want){el.dataset.v=want;el.innerHTML=want==="cow"?'<svg class="cowsvg"><use href="#cow"/></svg>':want==="tuft"?'<svg class="tuft"><use href="#tuft"/></svg>':""}
+    el.classList.toggle("bad",bad.has(i));
+    const ph=peerHover[i];el.classList.toggle("peer",!!ph);if(ph)el.style.setProperty("--pc",ph);
+  }
+  $("count").textContent=`${cows.length} / ${P.N}`;
+  const solved=cows.length===P.N&&bad.size===0;
+  $("win").classList.toggle("show",solved);
+  if(solved&&!P.done){P.done=Date.now()}if(!solved)P.done=0;
+  $("undo").disabled=!hist.length;
+  save();
+}
+function fmt(ms){const s=Math.max(0,Math.floor(ms/1000));return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`}
+setInterval(()=>{const end=P.done||Date.now();$("timer").textContent=fmt(end-P.t);$("wintime").textContent="Time: "+fmt(end-P.t)},500);
+
+function setCell(i,v,group){
+  if(cells[i]===v)return;
+  group&&group.push({i,prev:cells[i]});
+  clock++;cells[i]=v;cs[i]=[clock,me];
+  send("cell",{ps:P.st,i,v,s:cs[i]});
+}
+function fullState(){return{P:{N:P.N,seed:P.seed,st:P.st,t:P.t},cells,cs}}
+
+
+// ---- input ----
+let drag=null;
+const board=$("board");
+board.addEventListener("pointerdown",e=>{
+  const el=e.target.closest(".cell");if(!el)return;e.preventDefault();
+  const i=+el.dataset.i,v=cells[i],g=[];
+  setCell(i,(v+1)%3,g);
+  drag=v===0?g:null;if(!drag)hist.push(g);
+  render();
+});
+board.addEventListener("pointermove",e=>{
+  const el=document.elementFromPoint(e.clientX,e.clientY)?.closest?.(".cell");
+  if(el)hover(+el.dataset.i);
+  if(!drag||!el)return;const i=+el.dataset.i;
+  if(cells[i]===0){setCell(i,1,drag);render()}
+});
+addEventListener("pointerup",()=>{if(drag){hist.push(drag);drag=null;render()}});
+board.addEventListener("pointerleave",()=>hover(null));
+board.addEventListener("keydown",e=>{
+  const el=e.target.closest(".cell");if(!el)return;const i=+el.dataset.i,N=P.N;let j=null;
+  if(e.key==="ArrowRight")j=i%N<N-1?i+1:i;if(e.key==="ArrowLeft")j=i%N>0?i-1:i;
+  if(e.key==="ArrowDown")j=i+N<N*N?i+N:i;if(e.key==="ArrowUp")j=i-N>=0?i-N:i;
+  if(j!==null){e.preventDefault();board.children[j].focus();return}
+  if(e.key===" "||e.key==="Enter"){e.preventDefault();const g=[];setCell(i,(cells[i]+1)%3,g);hist.push(g);render()}
+});
+$("undo").onclick=()=>{const g=hist.pop();if(!g)return;for(let k=g.length-1;k>=0;k--)setCell(g[k].i,g[k].prev);render()};
+$("clear").onclick=()=>{
+  if(Date.now()-clearArm>3000){clearArm=Date.now();$("clear").textContent="Tap again to clear";setTimeout(()=>$("clear").textContent="Clear board",3000);return}
+  clearArm=0;$("clear").textContent="Clear board";
+  clock++;cells.forEach((v,i)=>{if(v){cells[i]=0;cs[i]=[clock,me]}});hist=[];send("state",fullState());render();
+};
+function newPuzzle(){
+  const N=+$("size").value;$("new").disabled=true;$("new").textContent="Building…";
+  setTimeout(()=>{clock++;startPuzzle(N,(Math.random()*2**31)|0,[clock,me],Date.now());
+    send("state",fullState());$("new").disabled=false;$("new").textContent="New puzzle"},30);
+}
+$("new").onclick=newPuzzle;$("winnew").onclick=newPuzzle;
+
+// ---- sync (peer-to-peer, no accounts) ----
+let room=(location.hash.slice(1).match(/^[a-z0-9]{4,16}$/)||[])[0];
+if(!room){room=Math.random().toString(36).slice(2,8);try{history.replaceState(null,"","#"+room)}catch(_){location.hash=room}}
+const HOST="bullpen-together-v1-"+room, KEY="bullpen-"+room;
+$("link").value=location.href.split("#")[0]+"#"+room;
+$("copy").onclick=async()=>{try{await navigator.clipboard.writeText($("link").value);$("copy").textContent="Copied!"}catch(_){$("link").select();$("copy").textContent="Press Ctrl+C"}setTimeout(()=>$("copy").textContent="Copy",2000)};
+let myName="";try{myName=localStorage.getItem("bullpen-name")||""}catch(_){}
+$("name").value=myName;
+$("name").oninput=()=>{myName=$("name").value.trim().slice(0,20);try{localStorage.setItem("bullpen-name",myName)}catch(_){}send("name",myName)};
+let peer=null, role=null, conns=new Set(), partnerNames=new Map(), lastHover=null, retry=null;
+function send(topic,data,except){for(const c of conns)if(c.open&&c!==except){try{c.send({t:topic,d:data})}catch(_){}}}
+function hover(i){if(i===lastHover)return;lastHover=i;send("hover",i)}
+function valid(d){
+  try{const N=d.P.N;if(!Number.isInteger(N)||N<5||N>9||!Number.isInteger(d.P.seed))return false;
+    if(!Array.isArray(d.cells)||d.cells.length!==N*N||!Array.isArray(d.cs)||d.cs.length!==N*N)return false;
+    return d.cells.every(v=>v===0||v===1||v===2)&&d.cs.every(s=>Array.isArray(s)&&typeof s[0]==="number"&&typeof s[1]==="string")&&Array.isArray(d.P.st)}catch(_){return false}
+}
+function merge(d){
+  if(!valid(d))return;
+  clock=Math.max(clock,d.P.st[0],...d.cs.map(s=>s[0]));
+  if(newer(d.P.st,P.st)){startPuzzle(d.P.N,d.P.seed,d.P.st,+d.P.t||Date.now());$("size").value=String(d.P.N)}
+  if(!same(d.P.st,P.st))return;
+  d.cells.forEach((v,i)=>{if(newer(d.cs[i],cs[i])){cells[i]=v;cs[i]=d.cs[i]}});
+  render();
+}
+function onCell(d){
+  d=d||{};
+  if(!same(d.ps,P.st)||!Number.isInteger(d.i)||d.i<0||d.i>=cells.length||![0,1,2].includes(d.v)||!Array.isArray(d.s))return;
+  clock=Math.max(clock,+d.s[0]||0);
+  if(newer(d.s,cs[d.i])){cells[d.i]=d.v;cs[d.i]=d.s;render()}
+}
+const PEERCOL=["#ff8a00","#e0359b","#2f7bff"];
+const hovers=new Map();
+function drawHovers(){peerHover={};let k=0;for(const [c,h] of hovers){if(Number.isInteger(h)&&conns.has(c))peerHover[h]=PEERCOL[k%3];k++}render()}
+function status(msg){
+  if(msg){$("dot").className="dot";$("status").textContent=msg;return}
+  const open=[...conns].filter(c=>c.open);
+  // on the host, a guest's name arrives via its own connection; on a guest, the host relays names
+  const names=[...partnerNames.values()].filter(Boolean);
+  $("dot").className="dot"+(open.length?" on":"");
+  $("status").textContent=open.length?((names[0]||"Your partner")+" is here"):"Waiting for your partner";
+}
+function handle(m,c){
+  if(!m||typeof m!=="object"||typeof m.t!=="string")return;
+  if(m.t==="ping")return;
+  if(role==="host"&&m.t!=="name"&&m.t!=="hover")send(m.t,m.d,c);
+  if(m.t==="cell")onCell(m.d);
+  else if(m.t==="state")merge(m.d);
+  else if(m.t==="hover"){hovers.set(c,m.d);drawHovers()}
+  else if(m.t==="name"){partnerNames.set(c,typeof m.d==="string"?m.d.slice(0,20):"");status()}
+}
+function attach(c){
+  c.on("open",()=>{conns.add(c);seen.set(c,Date.now());c.send({t:"state",d:fullState()});if(myName)c.send({t:"name",d:myName});status()});
+  c.on("data",m=>{seen.set(c,Date.now());handle(m,c)});
+  const gone=()=>{if(!conns.has(c))return;conns.delete(c);hovers.delete(c);partnerNames.delete(c);drawHovers();status();
+    if(role==="guest")reconnect()};
+  c.on("close",gone);c.on("error",gone);
+}
+function reconnect(){clearTimeout(retry);retry=setTimeout(start,1500+Math.random()*1500)}
+function start(){
+  if(typeof Peer==="undefined"){status("Couldn't load the connection library. Check your internet and refresh");return}
+  if(peer){try{peer.destroy()}catch(_){}}
+  conns.clear();role=null;status("Connecting…");
+  // try to be the host of this room; if someone already is, join them
+  const p=new Peer(HOST);peer=p;
+  p.on("open",()=>{role="host";status();p.on("connection",attach)});
+  p.on("error",e=>{
+    if(e.type==="unavailable-id"){
+      try{p.destroy()}catch(_){}
+      const g=new Peer();peer=g;
+      g.on("open",()=>{role="guest";const c=g.connect(HOST,{reliable:true});attach(c);
+        setTimeout(()=>{if(!c.open&&peer===g)reconnect()},8000)});
+      g.on("error",()=>{if(peer===g){status("Connection hiccup. Retrying…");reconnect()}});
+      g.on("disconnected",()=>{try{g.reconnect()}catch(_){}});
+    }else if(peer===p){status("Connection hiccup. Retrying…");reconnect()}
+  });
+  p.on("disconnected",()=>{try{p.reconnect()}catch(_){}});
+}
+const seen=new Map();
+setInterval(()=>{if(conns.size)send("state",fullState())},5000);
+setInterval(()=>{send("ping",0);const now=Date.now();for(const c of [...conns]){if(now-(seen.get(c)||now)>12000){try{c.close()}catch(_){}c.emit&&c.emit("close")}}},2000);
+addEventListener("pagehide",()=>{try{peer&&peer.destroy()}catch(_){}});
+// ---- persistence (this browser only) ----
+function save(){try{localStorage.setItem(KEY,JSON.stringify(fullState()))}catch(_){}}
+function load(){try{const d=JSON.parse(localStorage.getItem(KEY));if(valid(d)){startPuzzle(d.P.N,d.P.seed,d.P.st,+d.P.t||Date.now());cells=d.cells;cs=d.cs;clock=Math.max(d.P.st[0],...cs.map(s=>s[0]));$("size").value=String(d.P.N);render();return true}}catch(_){}return false}
+
+if(!load())startPuzzle(7,(Math.random()*2**31)|0,[0,me],Date.now());
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",buildBoard);
+new MutationObserver(buildBoard).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
+start();
+}
+</script>
+</body>
+</html>
