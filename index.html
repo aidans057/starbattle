@@ -61,6 +61,16 @@ button.b:disabled{opacity:.5;cursor:default}
 .small{font-size:13px;color:var(--mute)}
 .stat{display:flex;justify-content:space-between;font-weight:700;font-size:15px;margin-bottom:12px}
 .stat span:last-child{font-variant-numeric:tabular-nums}
+.modal{position:fixed;inset:0;background:#0009;display:none;place-items:center;padding:16px;z-index:10}
+.modal.show{display:grid}
+.modal .panel{width:min(720px,100%);max-height:90vh;overflow:auto}
+.modal table{width:100%;border-collapse:collapse;font-size:14px;margin:0 0 14px;font-variant-numeric:tabular-nums}
+.modal th,.modal td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+.modal th{font-weight:800}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:0 0 14px}
+.tile{background:light-dark(#f3ecd9,#1b2717);border-radius:12px;padding:10px 12px}
+.tile b{display:block;font:700 24px/1.1 Fredoka,sans-serif}
+.tile span{font-size:13px;color:var(--mute)}
 @media(prefers-reduced-motion:no-preference){.cowsvg{animation:pop .18s ease-out}@keyframes pop{from{transform:scale(.4)}to{transform:scale(1)}}}
 </style>
 </head>
@@ -109,6 +119,7 @@ button.b:disabled{opacity:.5;cursor:default}
         <button class="b" id="undo">Undo</button>
         <button class="b" id="clear">Clear board</button>
         <button class="b" id="hintbtn" style="flex:1 1 100%">💡 Hint</button>
+        <button class="b" id="statsbtn" style="flex:1 1 100%">📊 Stats</button>
       </div>
       <p class="hintbox" id="hintmsg" role="status" aria-live="polite"></p>
       <div class="row">
@@ -117,6 +128,13 @@ button.b:disabled{opacity:.5;cursor:default}
       </div>
       <p class="small" id="note">Every move shows up on both screens. A new puzzle or a cleared board changes it for both of you. Use the same link every time to come back to your board.</p>
     </aside>
+  </div>
+</div>
+<div class="modal" id="stats" role="dialog" aria-modal="true" aria-labelledby="statstitle">
+  <div class="panel">
+    <div class="row" style="justify-content:space-between;align-items:center"><h2 id="statstitle" style="margin:0">Your stats</h2><button class="b" id="statsclose">Close</button></div>
+    <p class="small" id="statswhere"></p>
+    <div id="statsbody"></div>
   </div>
 </div>
 <script>
@@ -255,7 +273,11 @@ const TINTS=["#f6dd8e","#bfe3a6","#a9d3ea","#f4b9a0","#d7c6f0","#fdf3d6","#9fd6c
 const TINTS_D=["#6b5a24","#3d6a2e","#2f5a72","#74402f","#54447a","#5c5546","#2c6656","#6e3a50","#5e4a30"];
 $("size").innerHTML=LEVELS.map(([v,l])=>`<option value="${v}">${l}</option>`).join("");$("size").value="7-1";
 const me=Math.random().toString(36).slice(2,10);
-let clock=0, P, G, cells, cs, hist=[], peerHover={}, clearArm=0, hint=null;
+// hist is the SHARED undo stack: every move by either player, ordered by its Lamport id.
+// undone keeps the ids of moves that were undone (or cleared) so a late sync can't bring them back.
+let clock=0, P, G, cells, cs, hist=[], undone=new Set(), hc={n:0,f:0}, peerHover={}, clearArm=0, hint=null;
+const idKey=id=>id[0]+":"+id[1];
+const MAXHIST=300;
 const newer=(a,b)=>a[0]>b[0]||(a[0]===b[0]&&a[1]>b[1]);
 const same=(a,b)=>a&&b&&a[0]===b[0]&&a[1]===b[1];
 function dark(){const t=document.documentElement.dataset.theme;return t?t==="dark":matchMedia("(prefers-color-scheme: dark)").matches}
@@ -263,7 +285,7 @@ function dark(){const t=document.documentElement.dataset.theme;return t?t==="dar
 function startPuzzle(N,K,seed,st,t){
   P={N,K,seed,st,t};G=puzzleFor(N,K,seed);G.col=colourPens(N,G.reg);
   $("size").value=N+"-"+K;$("rule").textContent=K===1?"one cow":K+" cows";
-  cells=new Array(N*N).fill(0);cs=new Array(N*N).fill(null).map(()=>[0,""]);hist=[];
+  cells=new Array(N*N).fill(0);cs=new Array(N*N).fill(null).map(()=>[0,""]);hist=[];undone=new Set();hc={n:0,f:0};
   hint=null;$("hintmsg").className="hintbox";$("hintmsg").textContent="";
   buildBoard();
 }
@@ -298,20 +320,41 @@ function render(){
   $("count").textContent=`${cows.length} / ${P.N*P.K}`;
   const solved=cows.length===P.N*P.K&&bad.size===0;
   $("win").classList.toggle("show",solved);
-  if(solved&&!P.done){P.done=Date.now()}if(!solved)P.done=0;
-  $("undo").disabled=!hist.length;
+  // the finish time is saved and synced, so reopening a solved board keeps the real time
+  if(solved&&!P.done)P.done=Date.now();if(!solved)P.done=0;
+  if(solved)recordSolve();
+  const last=hist[hist.length-1];
+  $("undo").disabled=!last;
+  $("undo").title=!last?"":last.by===me?"Undo your last move":"Undo "+((partnerNames.size&&[...partnerNames.values()].find(Boolean))||"your partner")+"'s last move";
   save();
 }
-function fmt(ms){const s=Math.max(0,Math.floor(ms/1000));return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`}
-setInterval(()=>{const end=P.done||Date.now();$("timer").textContent=fmt(end-P.t);$("wintime").textContent="Time: "+fmt(end-P.t)},500);
+function fmt(ms){const s=Math.max(0,Math.floor(ms/1000));const h=Math.floor(s/3600),m=Math.floor(s/60)%60,ss=String(s%60).padStart(2,"0");return h?`${h}:${String(m).padStart(2,"0")}:${ss}`:`${m}:${ss}`}
+setInterval(()=>{const end=P.done||Date.now(),t=P.legacy?"–":fmt(end-P.t);$("timer").textContent=t;$("wintime").textContent=P.legacy?"":"Time: "+t},500);
 
 function setCell(i,v,group){
   if(cells[i]===v)return;
-  group&&group.push({i,prev:cells[i]});
+  group&&group.push({i,p:cells[i],v});
   clock++;cells[i]=v;cs[i]=[clock,me];
   send("cell",{ps:P.st,i,v,s:cs[i]});
 }
-function fullState(){return{P:{N:P.N,K:P.K,seed:P.seed,st:P.st,t:P.t},cells,cs}}
+// ---- shared undo ----
+function addHist(e){
+  const k=idKey(e.id);if(undone.has(k)||hist.some(x=>idKey(x.id)===k))return;
+  hist.push(e);hist.sort((a,b)=>newer(a.id,b.id)?1:-1);if(hist.length>MAXHIST)hist.splice(0,hist.length-MAXHIST);
+}
+function markUndone(k){undone.add(k);if(undone.size>1000)undone.delete(undone.values().next().value);hist=hist.filter(x=>idKey(x.id)!==k)}
+// a finished move (tap or whole drag) becomes one step on the shared stack
+function commit(g){if(!g.length)return;const e={id:[clock,me],by:me,ch:g};addHist(e);send("move",{ps:P.st,e})}
+function undo(){
+  const e=hist[hist.length-1];if(!e)return;
+  markUndone(idKey(e.id));
+  for(let k=e.ch.length-1;k>=0;k--)setCell(e.ch[k].i,e.ch[k].p);
+  send("undo",{ps:P.st,k:idKey(e.id)});render();
+}
+const okMove=e=>e&&Array.isArray(e.id)&&e.id.length===2&&typeof e.id[0]==="number"&&typeof e.id[1]==="string"&&typeof e.by==="string"&&Array.isArray(e.ch)&&e.ch.length&&e.ch.length<=400&&e.ch.every(x=>x&&Number.isInteger(x.i)&&x.i>=0&&x.i<cells.length&&[0,1,2].includes(x.p)&&[0,1,2].includes(x.v));
+function onMove(d){d=d||{};if(!same(d.ps,P.st)||!okMove(d.e))return;clock=Math.max(clock,d.e.id[0]);addHist({id:d.e.id,by:d.e.by,ch:d.e.ch});render()}
+function onUndo(d){d=d||{};if(!same(d.ps,P.st)||typeof d.k!=="string")return;markUndone(d.k);render()}
+function fullState(){return{P:{N:P.N,K:P.K,seed:P.seed,st:P.st,t:P.t,done:P.done||0},cells,cs,hist,undone:[...undone],hc}}
 
 // ---- hints: find the next step that can be worked out by logic ----
 const PENNAME=["yellow","green","blue","orange","purple","cream","teal","pink","tan"];
@@ -406,7 +449,7 @@ function findHint(){
   }
   for(let m=2;m<=3;m++){h=confine(m);if(h)return h}
   // 8. nothing simple: give one cow away
-  if(sol){const i=sol.find(j=>c[j]!==2);if(i!==undefined)return{on:[i],msg:"This next step takes some deeper logic, so here's a freebie: there's a cow in this square."}}
+  if(sol){const left=sol.filter(j=>c[j]!==2),i=left[Math.floor(Math.random()*left.length)];if(i!==undefined)return{on:[i],free:true,msg:"This next step takes some deeper logic, so here's a freebie: there's a cow in this square."}}
   return{on:[],msg:"I couldn't find a simple next step from here."};
 }
 function showHint(h,from){
@@ -419,13 +462,15 @@ function showHint(h,from){
 $("hintbtn").onclick=()=>{
   const btn=$("hintbtn");if(btn.disabled)return;btn.disabled=true;btn.textContent="Thinking…";
   setTimeout(()=>{
-    try{const h=findHint();showHint(h,null);send("hint",{ps:P.st,on:h.on||[],src:h.src||[],msg:h.msg,by:myName})}
+    try{const h=findHint();if(h.on&&h.on.length){hc.n++;if(h.free)hc.f++}
+      showHint(h,null);send("hint",{ps:P.st,on:h.on||[],src:h.src||[],msg:h.msg,by:myName,free:!!h.free})}
     finally{btn.disabled=false;btn.textContent="💡 Hint"}
   },30);
 };
 function onHint(d){
   d=d||{};const ok=a=>Array.isArray(a)&&a.length<=400&&a.every(i=>Number.isInteger(i)&&i>=0&&i<cells.length);
   if(!same(d.ps,P.st)||!ok(d.on)||!ok(d.src)||typeof d.msg!=="string")return;
+  if(d.on.length){hc.n++;if(d.free)hc.f++}
   showHint({on:d.on,src:d.src,msg:d.msg.slice(0,400)},typeof d.by==="string"?d.by.slice(0,20):"");
 }
 
@@ -439,7 +484,7 @@ board.addEventListener("pointerdown",e=>{
   // starting on grass: a tap still turns it into a cow, but dragging clears grass instead
   if(v===1){drag={mode:"erase",start:i,g,moved:false};return}
   setCell(i,(v+1)%3,g);
-  if(v===0)drag={mode:"add",g};else hist.push(g);
+  if(v===0)drag={mode:"add",g};else commit(g);
   render();
 });
 board.addEventListener("pointermove",e=>{
@@ -454,7 +499,7 @@ board.addEventListener("pointermove",e=>{
 function endDrag(){
   if(!drag)return;const d=drag;drag=null;
   if(d.mode==="erase"&&!d.moved&&cells[d.start]===1)setCell(d.start,2,d.g);
-  if(d.g.length)hist.push(d.g);
+  commit(d.g);
   render();
 }
 addEventListener("pointerup",endDrag);addEventListener("pointercancel",endDrag);
@@ -464,13 +509,13 @@ board.addEventListener("keydown",e=>{
   if(e.key==="ArrowRight")j=i%N<N-1?i+1:i;if(e.key==="ArrowLeft")j=i%N>0?i-1:i;
   if(e.key==="ArrowDown")j=i+N<N*N?i+N:i;if(e.key==="ArrowUp")j=i-N>=0?i-N:i;
   if(j!==null){e.preventDefault();board.children[j].focus();return}
-  if(e.key===" "||e.key==="Enter"){e.preventDefault();const g=[];setCell(i,(cells[i]+1)%3,g);hist.push(g);render()}
+  if(e.key===" "||e.key==="Enter"){e.preventDefault();const g=[];setCell(i,(cells[i]+1)%3,g);commit(g);render()}
 });
-$("undo").onclick=()=>{const g=hist.pop();if(!g)return;for(let k=g.length-1;k>=0;k--)setCell(g[k].i,g[k].prev);render()};
+$("undo").onclick=undo;
 $("clear").onclick=()=>{
   if(Date.now()-clearArm>3000){clearArm=Date.now();$("clear").textContent="Tap again to clear";setTimeout(()=>$("clear").textContent="Clear board",3000);return}
   clearArm=0;$("clear").textContent="Clear board";
-  clock++;cells.forEach((v,i)=>{if(v){cells[i]=0;cs[i]=[clock,me]}});hist=[];send("state",fullState());render();
+  clock++;cells.forEach((v,i)=>{if(v){cells[i]=0;cs[i]=[clock,me]}});hist.forEach(e=>undone.add(idKey(e.id)));hist=[];send("state",fullState());render();
 };
 function newPuzzle(){
   const [N,K]=$("size").value.split("-").map(Number);$("new").disabled=true;$("new").textContent="Building…";
@@ -502,7 +547,15 @@ function merge(d){
   if(newer(d.P.st,P.st))startPuzzle(d.P.N,d.P.K||1,d.P.seed,d.P.st,+d.P.t||Date.now());
   if(!same(d.P.st,P.st))return;
   d.cells.forEach((v,i)=>{if(newer(d.cs[i],cs[i])){cells[i]=v;cs[i]=d.cs[i]}});
+  mergeExtras(d);
   render();
+}
+// undo stack, finish time and hint counts travel with the full state (all optional, for older saves)
+function mergeExtras(d){
+  if(Array.isArray(d.undone))for(const k of d.undone.slice(-1000))if(typeof k==="string")markUndone(k);
+  if(Array.isArray(d.hist))for(const e of d.hist.slice(-MAXHIST))if(okMove(e))addHist({id:e.id,by:e.by,ch:e.ch});
+  const dn=+d.P.done||0;if(dn>0&&(!P.done||dn<P.done))P.done=dn;
+  if(d.hc&&typeof d.hc==="object"){hc.n=Math.max(hc.n,Math.min(+d.hc.n||0,9999));hc.f=Math.max(hc.f,Math.min(+d.hc.f||0,9999))}
 }
 function onCell(d){
   d=d||{};
@@ -528,6 +581,8 @@ function handle(m,c){
   if(m.t==="cell")onCell(m.d);
   else if(m.t==="state")merge(m.d);
   else if(m.t==="hint")onHint(m.d);
+  else if(m.t==="move")onMove(m.d);
+  else if(m.t==="undo")onUndo(m.d);
   else if(m.t==="hover"){hovers.set(c,m.d);drawHovers()}
   else if(m.t==="name"){partnerNames.set(c,typeof m.d==="string"?m.d.slice(0,20):"");status()}
 }
@@ -564,7 +619,54 @@ setInterval(()=>{send("ping",0);const now=Date.now();for(const c of [...conns]){
 addEventListener("pagehide",()=>{try{peer&&peer.destroy()}catch(_){}});
 // ---- persistence (this browser only) ----
 function save(){try{localStorage.setItem(KEY,JSON.stringify(fullState()))}catch(_){}}
-function load(){try{const d=JSON.parse(localStorage.getItem(KEY));if(valid(d)){startPuzzle(d.P.N,d.P.K||1,d.P.seed,d.P.st,+d.P.t||Date.now());cells=d.cells;cs=d.cs;clock=Math.max(d.P.st[0],...cs.map(s=>s[0]));render();return true}}catch(_){}return false}
+function load(){try{const d=JSON.parse(localStorage.getItem(KEY));if(valid(d)){startPuzzle(d.P.N,d.P.K||1,d.P.seed,d.P.st,+d.P.t||Date.now());cells=d.cells;cs=d.cs;clock=Math.max(d.P.st[0],...cs.map(s=>s[0]),...(Array.isArray(d.hist)?d.hist.map(e=>+(e&&e.id&&e.id[0])||0):[]));
+  mergeExtras(d);
+  // an old save from before finish times were kept: don't count the time the board sat solved
+  if(!P.done&&cells.filter(v=>v===2).length===P.N*P.K&&!badSet().bad.size){P.done=P.t;P.legacy=true}
+  render();return true}}catch(_){}return false}
+
+// ---- stats: kept in this browser, and on the home server when the game is served from one ----
+const LEVELNAME=Object.fromEntries(LEVELS.map(([v,l])=>[v,l]));
+const API=/^https?:$/.test(location.protocol)?new URL("api/stats",location.href).href:null;
+let recorded="";
+function localStats(){try{const a=JSON.parse(localStorage.getItem("bullpen-stats"));return Array.isArray(a)?a:[]}catch(_){return[]}}
+function postStat(r){if(!API)return;fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(r)}).catch(()=>{})}
+function recordSolve(){
+  if(P.legacy)return;const key=room+"|"+P.st.join(":");if(recorded===key)return;recorded=key;
+  const list=localStats();if(list.some(r=>r.key===key))return;
+  const names=[myName,...partnerNames.values()].filter(Boolean);
+  const r={key,room,level:P.N+"-"+P.K,ms:Math.max(0,P.done-P.t),hints:hc.n,freebies:hc.f,players:[...new Set(names)].slice(0,4),at:P.done};
+  list.push(r);try{localStorage.setItem("bullpen-stats",JSON.stringify(list.slice(-2000)))}catch(_){}
+  postStat(r);
+}
+const esc=t=>String(t).replace(/[&<>"]/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[ch]));
+function renderStats(list,where){
+  $("statswhere").textContent=where;
+  if(!list.length){$("statsbody").innerHTML="<p>No puzzles finished yet. Solve one and it'll show up here.</p>";return}
+  const tot=list.reduce((s,r)=>s+r.ms,0),hints=list.reduce((s,r)=>s+(r.hints||0),0),clean=list.filter(r=>!r.hints).length;
+  let html=`<div class="tiles"><div class="tile"><b>${list.length}</b><span>puzzles solved</span></div><div class="tile"><b>${fmt(tot)}</b><span>total time</span></div><div class="tile"><b>${clean}</b><span>solved with no hints</span></div><div class="tile"><b>${(hints/list.length).toFixed(1)}</b><span>hints per puzzle</span></div></div>`;
+  html+=`<h2>By level</h2><table><thead><tr><th>Level</th><th>Solved</th><th>Best</th><th>Average</th><th>Hints / puzzle</th></tr></thead><tbody>`;
+  for(const [v,l] of LEVELS){const rs=list.filter(r=>r.level===v);if(!rs.length)continue;
+    const ms=rs.map(r=>r.ms),nh=rs.filter(r=>!r.hints).map(r=>r.ms);
+    html+=`<tr><td>${esc(l)}</td><td>${rs.length}</td><td>${fmt(Math.min(...ms))}${nh.length&&Math.min(...nh)!==Math.min(...ms)?` <span class="small">(${fmt(Math.min(...nh))} no hints)</span>`:""}</td><td>${fmt(ms.reduce((a,b)=>a+b,0)/ms.length)}</td><td>${(rs.reduce((s,r)=>s+(r.hints||0),0)/rs.length).toFixed(1)}</td></tr>`}
+  html+=`</tbody></table><h2>Recent</h2><table><thead><tr><th>When</th><th>Level</th><th>Time</th><th>Hints</th><th>Players</th></tr></thead><tbody>`;
+  for(const r of [...list].sort((a,b)=>b.at-a.at).slice(0,15))
+    html+=`<tr><td>${new Date(r.at).toLocaleDateString(undefined,{month:"short",day:"numeric"})}</td><td>${esc(LEVELNAME[r.level]||r.level)}</td><td>${fmt(r.ms)}</td><td>${r.hints||0}${r.freebies?` <span class="small">(${r.freebies} free)</span>`:""}</td><td>${esc((r.players||[]).join(" & ")||"–")}</td></tr>`;
+  $("statsbody").innerHTML=html+"</tbody></table>";
+}
+$("statsbtn").onclick=async()=>{
+  $("stats").classList.add("show");$("statsclose").focus();
+  const mine=localStats();renderStats(mine,API?"Loading shared stats…":"Saved in this browser only.");
+  if(!API)return;
+  try{const res=await fetch(API,{cache:"no-store"});if(!res.ok)throw 0;const srv=await res.json();if(!Array.isArray(srv))throw 0;
+    // send up anything finished while the server was unreachable
+    const have=new Set(srv.map(r=>r.key));for(const r of mine)if(!have.has(r.key)){postStat(r);srv.push(r)}
+    renderStats(srv,"Shared stats for everyone playing on this server.");
+  }catch(_){renderStats(mine,"Saved in this browser only (no stats server found at this address).")}
+};
+$("statsclose").onclick=()=>$("stats").classList.remove("show");
+$("stats").addEventListener("click",e=>{if(e.target===$("stats"))$("stats").classList.remove("show")});
+addEventListener("keydown",e=>{if(e.key==="Escape")$("stats").classList.remove("show")});
 
 if(!load())startPuzzle(7,1,(Math.random()*2**31)|0,[0,me],Date.now());
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",buildBoard);
