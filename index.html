@@ -39,6 +39,12 @@ h1{font:700 clamp(30px,5vw,46px)/1.05 Fredoka,sans-serif;margin:0;text-wrap:bala
 .cell.bad .cowsvg{filter:drop-shadow(0 0 0 var(--red)) drop-shadow(0 0 3px var(--red))}
 .cell.bad::after{content:"";position:absolute;inset:3px;border:3px solid var(--red);border-radius:8px}
 .cell.peer::before{content:"";position:absolute;inset:2px;border:3px dashed var(--pc,#ff8a00);border-radius:8px;pointer-events:none}
+.cell.hint{outline:4px solid #e07000;outline-offset:-4px;z-index:1}
+.cell.hintsrc{outline:3px dotted light-dark(#1b4fa8,#8fd0ff);outline-offset:-5px}
+@media(prefers-reduced-motion:no-preference){.cell.hint{animation:glow 1s ease-in-out infinite alternate}@keyframes glow{to{outline-color:#ffd23f}}}
+.hintbox{display:none;background:light-dark(#fff3c4,#3d3a1c);border-left:5px solid var(--ok);border-radius:10px;padding:10px 12px;margin:0 0 12px;font-size:15px}
+.hintbox.show{display:block}
+.hintbox.done{opacity:.6}
 .win{position:absolute;inset:10px;border-radius:8px;display:none;place-items:center;background:#0008;text-align:center;color:#fff;padding:20px}
 .win.show{display:grid}
 .win b{display:block;font:700 clamp(28px,6vw,44px)/1.1 Fredoka,sans-serif;color:var(--ok)}
@@ -94,14 +100,17 @@ button.b:disabled{opacity:.5;cursor:default}
         <li>Put <b id="rule">one cow</b> in every row, column and pen.</li>
         <li>Cows can't touch, not even at the corners.</li>
         <li>Tap a square: grass, then cow, then empty again.</li>
-        <li>Drag across empty squares to lay grass quickly.</li>
+        <li>Drag across empty squares to lay grass quickly. Start a drag on grass to clear it instead.</li>
+        <li>Stuck? Tap <b>Hint</b> for the next step you can work out.</li>
       </ul>
       <div class="stat"><span>Cows placed</span><span id="count">0 / 0</span></div>
       <div class="stat"><span>Time</span><span id="timer">0:00</span></div>
       <div class="row">
         <button class="b" id="undo">Undo</button>
         <button class="b" id="clear">Clear board</button>
+        <button class="b" id="hintbtn" style="flex:1 1 100%">💡 Hint</button>
       </div>
+      <p class="hintbox" id="hintmsg" role="status" aria-live="polite"></p>
       <div class="row">
         <select id="size" style="flex:1 1 100%" aria-label="Difficulty"></select>
         <button class="b primary" id="new">New puzzle</button>
@@ -246,7 +255,7 @@ const TINTS=["#f6dd8e","#bfe3a6","#a9d3ea","#f4b9a0","#d7c6f0","#fdf3d6","#9fd6c
 const TINTS_D=["#6b5a24","#3d6a2e","#2f5a72","#74402f","#54447a","#5c5546","#2c6656","#6e3a50","#5e4a30"];
 $("size").innerHTML=LEVELS.map(([v,l])=>`<option value="${v}">${l}</option>`).join("");$("size").value="7-1";
 const me=Math.random().toString(36).slice(2,10);
-let clock=0, P, G, cells, cs, hist=[], peerHover={}, clearArm=0;
+let clock=0, P, G, cells, cs, hist=[], peerHover={}, clearArm=0, hint=null;
 const newer=(a,b)=>a[0]>b[0]||(a[0]===b[0]&&a[1]>b[1]);
 const same=(a,b)=>a&&b&&a[0]===b[0]&&a[1]===b[1];
 function dark(){const t=document.documentElement.dataset.theme;return t?t==="dark":matchMedia("(prefers-color-scheme: dark)").matches}
@@ -255,6 +264,7 @@ function startPuzzle(N,K,seed,st,t){
   P={N,K,seed,st,t};G=puzzleFor(N,K,seed);G.col=colourPens(N,G.reg);
   $("size").value=N+"-"+K;$("rule").textContent=K===1?"one cow":K+" cows";
   cells=new Array(N*N).fill(0);cs=new Array(N*N).fill(null).map(()=>[0,""]);hist=[];
+  hint=null;$("hintmsg").className="hintbox";$("hintmsg").textContent="";
   buildBoard();
 }
 function buildBoard(){
@@ -277,7 +287,10 @@ function badSet(){
 }
 function render(){
   const {bad,cows}=badSet(),btns=$("board").children;
-  for(let i=0;i<btns.length;i++){const el=btns[i],v=cells[i],want=v===2?"cow":v===1?"tuft":"";
+  // a hint's highlight goes away as soon as someone changes one of the hinted squares
+  if(hint&&hint.on.size&&[...hint.on].some(i=>cells[i]!==hint.snap[i])){hint.on=new Set();hint.src=new Set();$("hintmsg").classList.add("done")}
+  for(let i=0;i<btns.length;i++){
+    btns[i].classList.toggle("hint",!!hint&&hint.on.has(i));btns[i].classList.toggle("hintsrc",!!hint&&hint.src.has(i)&&!hint.on.has(i));const el=btns[i],v=cells[i],want=v===2?"cow":v===1?"tuft":"";
     if(el.dataset.v!==want){el.dataset.v=want;el.innerHTML=want==="cow"?'<svg class="cowsvg"><use href="#cow"/></svg>':want==="tuft"?'<svg class="tuft"><use href="#tuft"/></svg>':""}
     el.classList.toggle("bad",bad.has(i));
     const ph=peerHover[i];el.classList.toggle("peer",!!ph);if(ph)el.style.setProperty("--pc",ph);
@@ -300,6 +313,122 @@ function setCell(i,v,group){
 }
 function fullState(){return{P:{N:P.N,K:P.K,seed:P.seed,st:P.st,t:P.t},cells,cs}}
 
+// ---- hints: find the next step that can be worked out by logic ----
+const PENNAME=["yellow","green","blue","orange","purple","cream","teal","pink","tan"];
+const cap1=s=>s[0].toUpperCase()+s.slice(1);
+const cowW=n=>n===1?"cow":"cows";
+function units(){
+  if(G.units)return G.units;const N=P.N,u=[];
+  for(let r=0;r<N;r++)u.push({type:"row",name:"row "+(r+1),cells:[...Array(N)].map((_,c)=>r*N+c)});
+  for(let c=0;c<N;c++)u.push({type:"col",name:"column "+(c+1),cells:[...Array(N)].map((_,r)=>r*N+c)});
+  for(let k=0;k<N;k++)u.push({type:"pen",name:"the "+PENNAME[G.col[k]]+" pen",cells:[]});
+  G.reg.forEach((k,i)=>u[2*N+k].cells.push(i));
+  return G.units=u;
+}
+function nbrs(i){const N=P.N,r=i/N|0,c=i%N,o=[];
+  for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++){if(!dr&&!dc)continue;const rr=r+dr,cc=c+dc;if(rr>=0&&rr<N&&cc>=0&&cc<N)o.push(rr*N+cc)}return o}
+function solution(){
+  if(G.sol!==undefined)return G.sol;
+  const res=solve(P.N,P.K,G.reg,1,5e6),s=[];
+  if(res.sols.length){res.sols[0].forEach((m,r)=>bits(m).forEach(c=>s.push(r*P.N+c)));G.sol=s}else G.sol=null;
+  return G.sol;
+}
+// most cows that fit in a set of cells in one row or column without touching
+function lineMax(list,type){const N=P.N,ps=list.map(i=>type==="row"?i%N:i/N|0).sort((a,b)=>a-b);let n=0,last=-9;for(const p of ps)if(p>last+1){n++;last=p}return n}
+// most cows that fit in any set of cells without touching (exact for small sets, else a safe upper bound)
+function fitMax(list,limit){
+  if(list.length>22)return list.length;const N=P.N,adj=(a,b)=>Math.abs((a/N|0)-(b/N|0))<=1&&Math.abs(a%N-b%N)<=1;
+  let best=0;(function go(k,n,used){if(best>=limit)return;if(n+list.length-k<=best)return;if(k===list.length){best=n;return}
+    const i=list[k];if(!used.some(j=>adj(i,j))){used.push(i);go(k+1,n+1,used);used.pop()}go(k+1,n,used)})(0,0,[]);
+  return best;
+}
+function* combos(a,m,s=0,acc=[]){if(acc.length===m){yield acc.slice();return}for(let i=s;i<a.length;i++){acc.push(a[i]);yield* combos(a,m,i+1,acc);acc.pop()}}
+const listNames=a=>a.length===1?a[0]:a.slice(0,-1).join(", ")+" and "+a[a.length-1];
+const PLURAL={row:"rows",col:"columns",pen:"pens"};
+function findHint(){
+  const N=P.N,K=P.K,U=units(),c=cells,{bad,cows}=badSet();
+  if(cows.length===N*K&&!bad.size)return{on:[],msg:"You've already solved it!"};
+  // 1. rule breaks
+  if(bad.size){
+    for(const a of cows)for(const b of nbrs(a))if(c[b]===2)return{on:[a,b],msg:"These two cows are touching. Cows can't be next to each other, not even at the corners."};
+    for(const u of U){const cw=u.cells.filter(i=>c[i]===2);if(cw.length>K)return{on:cw,msg:`${cap1(u.name)} has ${cw.length} cows but only gets ${K}.`}}
+  }
+  // 2. mistakes compared with the answer
+  const sol=solution();
+  if(sol){const S=new Set(sol);
+    for(let i=0;i<N*N;i++)if(c[i]===2&&!S.has(i))return{on:[i],msg:"This cow is in the wrong spot. Try taking it out."};
+    for(let i=0;i<N*N;i++)if(c[i]===1&&S.has(i))return{on:[i],msg:"This square is marked as grass, but a cow belongs here."};
+  }
+  // 3. squares touching a cow
+  for(const i of cows){const e=nbrs(i).filter(j=>c[j]===0);if(e.length)return{on:e,src:[i],msg:"Cows can't touch, not even at the corners, so every square around this cow is grass."}}
+  const info=U.map(u=>{const cw=u.cells.filter(i=>c[i]===2),em=u.cells.filter(i=>c[i]===0);return{u,need:K-cw.length,em,cw}});
+  // 4. full rows / columns / pens
+  for(const x of info)if(x.need===0&&x.em.length)return{on:x.em,src:x.cw,msg:`${cap1(x.u.name)} already has ${K===1?"its cow":"all "+K+" of its cows"}, so the rest of it is grass.`};
+  // 5. only just enough room left
+  for(const x of info)if(x.need>0&&x.em.length===x.need)return{on:x.em,msg:`${cap1(x.u.name)} still needs ${x.need} ${cowW(x.need)} and has exactly ${x.need===1?"one open square":x.need+" open squares"} left, so ${x.need===1?"that's a cow":"they're all cows"}.`};
+  // 5b. (multi-cow levels) the cows only fit if one particular square is used
+  if(K>1)for(const x of info){if(x.need<2||x.em.length>22)continue;
+    for(const X of x.em)if(fitMax(x.em.filter(i=>i!==X),x.need)<x.need)
+      return{on:[X],src:x.em.filter(i=>i!==X),msg:`${cap1(x.u.name)} needs ${x.need} more cows that can't touch each other. The only way to fit them uses this square, so it's a cow.`};
+  }
+  const G2={row:info.slice(0,N),col:info.slice(N,2*N),pen:info.slice(2*N)};
+  const idx={row:i=>i/N|0,col:i=>i%N,pen:i=>G.reg[i]};
+  const confine=m=>{
+    for(const [a,b] of [["pen","row"],["pen","col"],["row","pen"],["col","pen"]]){
+      const A=G2[a].filter(x=>x.need>0&&x.em.length);
+      for(const set of combos(A,m)){
+        const inA=set.flatMap(x=>x.em),keys=new Set(inA.map(idx[b]));
+        if(keys.size!==m)continue;
+        const B=[...keys].map(k=>G2[b][k]),need=set.reduce((s,x)=>s+x.need,0);
+        if(need!==B.reduce((s,x)=>s+x.need,0))continue;
+        const inSet=new Set(inA),out=B.flatMap(x=>x.em).filter(i=>!inSet.has(i));
+        if(!out.length)continue;
+        let msg;
+        if(m===1){const an=set[0].u.name,bn=B[0].u.name,n=set[0].need;
+          msg=`All the open squares in ${an} are inside ${bn}. So ${n===1?an+"'s cow":an+"'s "+n+" cows"} must go there, which fills up ${bn}. The rest of ${bn} is grass.`}
+        else msg=`The open squares of ${listNames(set.map(x=>x.u.name))} all fit inside ${listNames(B.map(x=>x.u.name))}. Those ${m} ${PLURAL[a]} use up every cow those ${m} ${PLURAL[b]} get, so everything else in them is grass.`;
+        return{on:out,src:inA,msg};
+      }
+    }
+    return null;
+  };
+  // 6. a set of pens squeezed into the same rows/columns (or the other way round)
+  let h=confine(1);if(h)return h;
+  // 7. a cow here would leave a row, column or pen without room
+  for(let X=0;X<N*N;X++){if(c[X]!==0)continue;
+    const blocked=new Set([X,...nbrs(X)]);
+    for(const x of info)if(x.u.cells.includes(X)&&x.need===1)x.em.forEach(i=>blocked.add(i));
+    for(const x of info){
+      const need=x.need-(x.u.cells.includes(X)?1:0);if(need<=0)continue;
+      const cand=x.em.filter(i=>!blocked.has(i)),room=x.u.type==="pen"?(K===1?cand.length:fitMax(cand,need)):lineMax(cand,x.u.type);
+      if(room<need)return{on:[X],src:x.em.filter(i=>i!==X),msg:`A cow here would leave ${x.u.name} without enough room for ${need===1?"its cow":"its "+need+" cows"}, so this square is grass.`};
+    }
+  }
+  for(let m=2;m<=3;m++){h=confine(m);if(h)return h}
+  // 8. nothing simple: give one cow away
+  if(sol){const i=sol.find(j=>c[j]!==2);if(i!==undefined)return{on:[i],msg:"This next step takes some deeper logic, so here's a freebie: there's a cow in this square."}}
+  return{on:[],msg:"I couldn't find a simple next step from here."};
+}
+function showHint(h,from){
+  const on=h.on||[],src=h.src||[];
+  hint={on:new Set(on),src:new Set(src),snap:{}};on.forEach(i=>hint.snap[i]=cells[i]);
+  const el=$("hintmsg");el.className="hintbox show";
+  el.textContent=(from===null?"Hint: ":`${from||"Your partner"} asked for a hint: `)+h.msg;
+  render();
+}
+$("hintbtn").onclick=()=>{
+  const btn=$("hintbtn");if(btn.disabled)return;btn.disabled=true;btn.textContent="Thinking…";
+  setTimeout(()=>{
+    try{const h=findHint();showHint(h,null);send("hint",{ps:P.st,on:h.on||[],src:h.src||[],msg:h.msg,by:myName})}
+    finally{btn.disabled=false;btn.textContent="💡 Hint"}
+  },30);
+};
+function onHint(d){
+  d=d||{};const ok=a=>Array.isArray(a)&&a.length<=400&&a.every(i=>Number.isInteger(i)&&i>=0&&i<cells.length);
+  if(!same(d.ps,P.st)||!ok(d.on)||!ok(d.src)||typeof d.msg!=="string")return;
+  showHint({on:d.on,src:d.src,msg:d.msg.slice(0,400)},typeof d.by==="string"?d.by.slice(0,20):"");
+}
+
 
 // ---- input ----
 let drag=null;
@@ -307,17 +436,28 @@ const board=$("board");
 board.addEventListener("pointerdown",e=>{
   const el=e.target.closest(".cell");if(!el)return;e.preventDefault();
   const i=+el.dataset.i,v=cells[i],g=[];
+  // starting on grass: a tap still turns it into a cow, but dragging clears grass instead
+  if(v===1){drag={mode:"erase",start:i,g,moved:false};return}
   setCell(i,(v+1)%3,g);
-  drag=v===0?g:null;if(!drag)hist.push(g);
+  if(v===0)drag={mode:"add",g};else hist.push(g);
   render();
 });
 board.addEventListener("pointermove",e=>{
   const el=document.elementFromPoint(e.clientX,e.clientY)?.closest?.(".cell");
   if(el)hover(+el.dataset.i);
   if(!drag||!el)return;const i=+el.dataset.i;
-  if(cells[i]===0){setCell(i,1,drag);render()}
+  if(drag.mode==="add"){if(cells[i]===0){setCell(i,1,drag.g);render()}return}
+  if(!drag.moved){if(i===drag.start)return;drag.moved=true;if(cells[drag.start]===1)setCell(drag.start,0,drag.g)}
+  if(cells[i]===1)setCell(i,0,drag.g);
+  render();
 });
-addEventListener("pointerup",()=>{if(drag){hist.push(drag);drag=null;render()}});
+function endDrag(){
+  if(!drag)return;const d=drag;drag=null;
+  if(d.mode==="erase"&&!d.moved&&cells[d.start]===1)setCell(d.start,2,d.g);
+  if(d.g.length)hist.push(d.g);
+  render();
+}
+addEventListener("pointerup",endDrag);addEventListener("pointercancel",endDrag);
 board.addEventListener("pointerleave",()=>hover(null));
 board.addEventListener("keydown",e=>{
   const el=e.target.closest(".cell");if(!el)return;const i=+el.dataset.i,N=P.N;let j=null;
@@ -387,6 +527,7 @@ function handle(m,c){
   if(role==="host"&&m.t!=="name"&&m.t!=="hover")send(m.t,m.d,c);
   if(m.t==="cell")onCell(m.d);
   else if(m.t==="state")merge(m.d);
+  else if(m.t==="hint")onHint(m.d);
   else if(m.t==="hover"){hovers.set(c,m.d);drawHovers()}
   else if(m.t==="name"){partnerNames.set(c,typeof m.d==="string"?m.d.slice(0,20):"");status()}
 }
